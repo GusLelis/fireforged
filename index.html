@@ -245,6 +245,12 @@ textarea.mono{font:400 12px/1.4 "SF Mono",Menlo,monospace;min-height:160px}
 .range{width:100%;accent-color:var(--ember);height:36px}
 .portion{font:800 44px/1 var(--font-display);text-align:center;margin:6px 0}
 @media print{.top,.tabs,.noprint,.toast,.savebar{display:none!important}body,html{background:#fff;color:#000}.card{background:#fff;border:0}}
+
+/* update banner */
+.updbar{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:60;display:none;align-items:center;gap:8px;padding:10px 12px;background:var(--iron-700);border:1px solid var(--bronze,#b08d57);color:var(--ash,#eee);font-size:14px;box-shadow:0 6px 24px rgba(0,0,0,.5)}
+.updbar span{flex:1}
+.updbar button{flex:none;min-height:40px;padding:0 12px;white-space:nowrap}
+.updbar .x{background:transparent;border:0;color:var(--bronze,#b08d57)}
 </style></head><body><div id="app"></div>
 <script src="moves.js"></script>
 <script src="meal-seed.js"></script>
@@ -255,7 +261,7 @@ var SCALE_DIGITS=[["9","00011111100000111111111001110000011001100000011111100000
 'use strict';
 /* ===== CORE: encrypted vault, lock, menu, shared helpers =====
    Storage key and backup format stay readable from the Home Fitness / Guzzie Fitness versions. */
-var APP_VERSION='3.1.0';
+var APP_VERSION='3.2.0';
 var VKEY='gus-fitness-vault-v1',ITER=600000,IDLE=5*60*1000;
 var TE=new TextEncoder(),TD=new TextDecoder();
 var V={raw:null,key:null,data:null,meta:null};
@@ -365,6 +371,7 @@ function render(){
   if(SHEET)o+='<div class="sheet-bg" data-a="sheetbg"><div class="sheet" role="dialog" aria-modal="true">'+SHEET+'</div></div>';
   if(toastMsg)o+='<div class="toast" role="status">'+h(toastMsg)+'</div>';
   app.innerHTML=o;
+  if(typeof updPaint==='function')updPaint();
   if(SEC==='photos'){phHydrate();if(phCam&&phCam.stream){var v=document.getElementById('ph-video');if(v&&v.srcObject!==phCam.stream){v.srcObject=phCam.stream;v.play().catch(function(){});}}}
 }
 function toast(m){toastMsg=m;render();clearTimeout(toastTimer);toastTimer=setTimeout(function(){toastMsg='';render();},2500);}
@@ -510,7 +517,7 @@ document.addEventListener('visibilitychange',function(){
 function boot(){
   if(!(window.crypto&&crypto.subtle)){document.getElementById('app').innerHTML=shHead('Fire Forged','')+'<main class="wrap narrow"><div class="card plain">This browser cannot encrypt here. Open the app from its https address in Safari.</div></main>';return;}
   SEC=readMeta()?'lock':'setup';render();
-  if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1')){navigator.serviceWorker.register('sw.js').catch(function(){});}
+  if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1')){updInit();navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).catch(function(){});}
 }
 
 /* ===== ASSAY, SASH RANKS & BODY MAP (items 4, 7) =====
@@ -2187,6 +2194,7 @@ function stRender(){
   if(stNewCode)sec+='<div class="code">'+h(stNewCode)+'</div><div class="note">Your new recovery code. Write it down: the old one no longer works.</div><button class="ghost wide" data-a="stcodedone">I wrote it down</button>';
   else sec+='<button class="ghost wide" data-a="stnewcode">Make a new recovery code</button>';
   o+=card('Security','',sec);
+  o+=card('Version','','<div id="upd-card">'+updCardBody()+'</div>');
   var del=stDelete?'<div class="warn">This erases all data on this phone. Backup files stay where you saved them.</div><div class="lbl">Type DELETE</div><input id="del-t" type="text" autocapitalize="characters" autocomplete="off"><div class="seg" style="margin-top:8px"><button class="danger" data-a="stdelyes">Erase</button><button data-a="stdelno">Cancel</button></div>':'<button class="ghost wide" data-a="stdel">Delete all data…</button>';
   o+=card('Delete everything','',del);
   o+='<div class="note" style="text-align:center">Fire Forged v'+APP_VERSION+' · fonts: Big Shoulders Display, Inter (OFL) · text reader: Tesseract.js (Apache 2.0) · all bundled, nothing loads from a server.</div>';
@@ -2447,6 +2455,76 @@ SUBMIT['f-phrs']=function(){
     return items.reduce(function(pr,it){return pr.then(function(){return Promise.all([encBytes(unb64(it.f)),encBytes(unb64(it.t))]).then(function(e){return idbPut({id:it.meta.id,f:e[0],t:e[1]});}).then(function(){if(!have[it.meta.id]){L.push(it.meta);have[it.meta.id]=it.meta;}n++;});});},Promise.resolve()).then(function(){return vSave();}).then(function(){return n;});
   }).then(function(n){phRestore=null;phFreeURLs();phMsg='Restored '+n+' photo'+(n===1?'':'s')+'.';render();phHydrate();},function(){phMsg='Wrong passphrase, or the file is damaged.';render();phHydrate();});
 };
+
+/* ===== CHECK FOR UPDATES =====
+   Reads the version from sw.js on GitHub (never from a cache), checks every CORE file is there,
+   then asks the service worker to update. Never reloads by itself, except on the lock screen with an empty PIN. */
+var UPD={st:'',msg:'',ver:'',ready:false,timer:null,hadCtrl:false,dismissed:false};
+function updFresh(u){return fetch(u+(u.indexOf('?')<0?'?':'&')+'t='+Date.now(),{cache:'no-store'});}
+function updBusyNote(){
+  if(typeof tmIsOn==='function'&&tmIsOn())return 'A workout is running. Restarting ends it.';
+  return 'Anything not saved on this screen is lost. You will need your PIN again.';
+}
+function updCardBody(){
+  var o='<div class="row"><div class="rname">Installed<small>this phone</small></div><b>v'+h(APP_VERSION)+'</b></div>';
+  var cls=UPD.st==='err'?'err':UPD.st==='ok'||UPD.st==='ready'?'ok':'';
+  o+='<div class="note '+cls+'" id="upd-msg">'+h(UPD.msg||'Updates come from GitHub. Your data stays on this phone.')+'</div>';
+  if(UPD.ready)o+='<button class="primary wide" data-a="updrestart">Restart with the new version</button><div class="note">'+h(updBusyNote())+'</div>';
+  else o+='<button class="wide" data-a="updcheck"'+(UPD.st==='busy'?' disabled':'')+'>'+(UPD.st==='busy'?'Checking…':'Check for updates')+'</button>';
+  return o;
+}
+function updPaint(){
+  var c=document.getElementById('upd-card');if(c)c.innerHTML=updCardBody();
+  var b=document.getElementById('upd-bar');
+  if(!b){b=document.createElement('div');b.id='upd-bar';b.className='updbar';document.body.appendChild(b);}
+  var show=UPD.ready&&!UPD.dismissed&&SEC!=='settings'&&SEC!=='lock'&&SEC!=='setup';
+  b.innerHTML=show?'<span>A new version is ready'+(UPD.ver?' (v'+h(UPD.ver)+')':'')+'</span><button data-a="updrestart">Restart</button><button class="x" data-a="upddismiss" aria-label="Later">Later</button>':'';
+  b.style.display=show?'flex':'none';
+}
+function updSet(st,m){UPD.st=st;UPD.msg=m;updPaint();}
+function updReady(){
+  clearTimeout(UPD.timer);UPD.ready=true;UPD.st='ready';
+  UPD.msg='Version '+(UPD.ver?'v'+UPD.ver+' ':'')+'downloaded.';
+  /* Lock screen with nothing typed: safe to restart by itself. Anywhere else, the choice is Gus's. */
+  var pin=document.getElementById('u-pin'),code=document.getElementById('u-code');
+  if(SEC==='lock'&&!SHEET&&!(pin&&pin.value)&&!(code&&code.value)){location.reload();return;}
+  updPaint();
+}
+ACT.updcheck=function(){
+  if(!navigator.onLine){updSet('err','You are offline. Connect and try again.');return;}
+  if(!('serviceWorker' in navigator)){updSet('err','This browser cannot update the offline copy.');return;}
+  updSet('busy','Checking GitHub…');
+  updFresh('sw.js').then(function(r){if(!r.ok)throw new Error('sw');return r.text();}).then(function(t){
+    var m=t.match(/CACHE=(?:PREFIX\+'v|'fire-forged-v)([^']+)'/),c=t.match(/var CORE=(\[[^\]]*\])/);
+    if(!m||!c)throw new Error('parse');
+    UPD.ver=m[1];
+    if(UPD.ver===APP_VERSION){updSet('ok','You have the latest version (v'+APP_VERSION+').');return;}
+    var core=JSON.parse(c[1]).filter(function(u){return u!=='./';});
+    updSet('busy','Found v'+UPD.ver+'. Checking its files…');
+    return Promise.all(core.map(function(u){return updFresh(u).then(function(r){return r.ok?null:u;},function(){return u;});})).then(function(miss){
+      miss=miss.filter(Boolean);
+      if(miss.length){updSet('err','Not updated. Missing on GitHub: '+miss.join(', '));return;}
+      return navigator.serviceWorker.getRegistration().then(function(reg){
+        if(!reg){updSet('err','The offline copy is not set up. Close the app and open it again.');return;}
+        updSet('busy','Downloading v'+UPD.ver+'…');
+        clearTimeout(UPD.timer);
+        UPD.timer=setTimeout(function(){if(!UPD.ready)updSet('err','Nothing arrived yet. Check that the last run in GitHub\'s Actions tab is green, wait a few minutes and try again.');},20000);
+        reg.addEventListener('updatefound',function(){var w=reg.installing;if(w)w.addEventListener('statechange',function(){if(w.state==='redundant'&&!UPD.ready){clearTimeout(UPD.timer);updSet('err','The download failed, so you stay on v'+APP_VERSION+'. Try again in a few minutes.');}});});
+        return reg.update();
+      });
+    });
+  }).catch(function(){if(UPD.st==='busy')updSet('err','Could not reach GitHub. Try again in a moment.');});
+};
+ACT.updrestart=function(){location.reload();};
+ACT.upddismiss=function(){UPD.dismissed=true;updPaint();};
+function updInit(){
+  if(!('serviceWorker' in navigator))return;
+  UPD.hadCtrl=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange',function(){
+    if(!UPD.hadCtrl){UPD.hadCtrl=true;return;} /* first install: nothing to restart */
+    updReady();
+  });
+}
 
 boot();
 })();
